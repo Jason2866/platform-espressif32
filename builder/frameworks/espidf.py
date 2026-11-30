@@ -962,8 +962,16 @@ def HandleArduinoIDFsettings(env):
                                 + board_memory_fingerprint(env, board))
         
         cleaned_flags = [flag.replace("'", "") for flag in idf_config_flags]
-        custom_names = {extract_flag_name(flag) for flag in cleaned_flags}
-        custom_names.discard(None)
+        custom_names = set()
+        retained_flags = []
+        for flag in reversed(cleaned_flags):
+            flag_name = extract_flag_name(flag)
+            if flag_name is not None:
+                if flag_name in custom_names:
+                    continue
+                custom_names.add(flag_name)
+            retained_flags.append(flag)
+        cleaned_flags = list(reversed(retained_flags))
 
         with open(sdkconfig_src, 'r', encoding='utf-8') as src, open(sdkconfig_dst, 'w', encoding='utf-8') as dst:
             dst.write(f"# TASMOTA__{checksum}\n")

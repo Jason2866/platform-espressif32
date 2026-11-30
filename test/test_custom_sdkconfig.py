@@ -88,8 +88,21 @@ class CustomSdkconfigTests(unittest.TestCase):
         )
         self.assertTrue(result.endswith(
             "# End of deprecated options\n"
-            "CONFIG_NEW=n\nCONFIG_OLD=y\nCONFIG_NEW=y\n"
+            "CONFIG_OLD=y\nCONFIG_NEW=y\n"
         ))
+
+    def test_only_last_exact_assignment_is_retained_in_order(self):
+        result = self.merge(
+            "# CONFIG_NEW is not set\n",
+            ["CONFIG_NEW=y", "# comment", "CONFIG_OLD=y", "# CONFIG_NEW is not set",
+             "CONFIG_OTHER=1", "CONFIG_OLD=n", "CONFIG_OTHER=2"],
+        )
+        self.assertTrue(result.endswith(
+            "# comment\n# CONFIG_NEW is not set\nCONFIG_OLD=n\nCONFIG_OTHER=2\n"
+        ))
+        self.assertNotIn("CONFIG_NEW=y", result)
+        self.assertNotIn("CONFIG_OLD=y", result)
+        self.assertNotIn("CONFIG_OTHER=1", result)
 
     def test_custom_comments_are_preserved_but_default_markers_are_removed(self):
         result = self.merge(
@@ -140,6 +153,8 @@ class CustomSdkconfigTests(unittest.TestCase):
     def test_kconfig_alias_override_precedence(self):
         self.check_kconfig("", ["CONFIG_OLD=y", "# CONFIG_NEW is not set"], "n")
         self.check_kconfig("", ["# CONFIG_NEW is not set", "CONFIG_OLD=y"], "y")
+        self.check_kconfig("", ["CONFIG_NEW=y", "CONFIG_OLD=y", "# CONFIG_NEW is not set"], "n")
+        self.check_kconfig("", ["CONFIG_OLD=y", "# CONFIG_NEW is not set", "CONFIG_OLD=y"], "y")
 
     def test_kconfig_inverted_alias(self):
         self.check_kconfig("CONFIG_NEW=y\n", ["CONFIG_INVERTED=y"], "n")
