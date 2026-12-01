@@ -16,7 +16,7 @@ Espressif Systems is a privately held, fabless semiconductor company renowned fo
 ## Usage
  - Setup new VSCode pioarduino project and configure [platformio.ini](http://docs.platformio.org/page/projectconf.html)
 
-### Arduino 4.0.0 based and IDF 6.1.1
+### Arduino 4.0.0 based and IDF 6.2.0 (development)
 Support for the ESP32/ESP32solo1, ESP32S2, ESP32S3, ESP32C2, ESP32C3, ESP32C5, ESP32C6, ESP32C61, ESP32-H2, ESP32-P4 and ESP32-S31
 
 ```                  
