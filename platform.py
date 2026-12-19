@@ -45,6 +45,7 @@ import os
 import shutil
 import struct
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 from typing import Optional, Dict, List, Any, Union
@@ -1072,8 +1073,11 @@ class Espressif32Platform(PlatformBase):
         addresses. GDB then treats application code there as data of the ROM ELF, and its
         disassembler prints `.word` instead of instructions. This writes a copy to `work_dir`
         in which those two sections are not loaded (SHF_ALLOC cleared) and returns its path.
-        Symbols and code sections are unchanged. The copy is reused while it is newer than
-        the source. On any problem, or when no section needs a change, the source path is returned.
+        Symbols and code sections are unchanged. The copy is rebuilt from the installed file
+        on every call and rewritten only when its contents differ, through a temporary file
+        that replaces it in one step, so a package update is always picked up and a failed
+        write never leaves a partial copy behind. On any problem, or when no section needs a
+        change, the source path is returned.
         
         Parameters:
             rom_elf (Path): installed ROM ELF file.
@@ -1085,15 +1089,25 @@ class Espressif32Platform(PlatformBase):
         source = to_unix_path(str(rom_elf.resolve()))
         target = work_dir / rom_elf.name
         try:
-            if target.is_file() and target.stat().st_mtime >= rom_elf.stat().st_mtime:
-                return to_unix_path(str(target.resolve()))
             data = bytearray(rom_elf.read_bytes())
             if not cls._clear_alloc_flags(data, cls._ROM_ELF_NOLOAD_SECTIONS):
                 return source
-            work_dir.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(bytes(data))
+            data = bytes(data)
+            if not (target.is_file() and target.read_bytes() == data):
+                work_dir.mkdir(parents=True, exist_ok=True)
+                fd, tmp_name = tempfile.mkstemp(dir=str(work_dir), prefix=f".{rom_elf.name}.", suffix=".tmp")
+                try:
+                    with os.fdopen(fd, "wb") as tmp:
+                        tmp.write(data)
+                    os.replace(tmp_name, target)
+                except BaseException:
+                    try:
+                        os.unlink(tmp_name)
+                    except OSError:
+                        pass
+                    raise
             return to_unix_path(str(target.resolve()))
-        except (OSError, ValueError, struct.error) as exc:
+        except (OSError, ValueError, IndexError, struct.error) as exc:
             logger.debug(f"Using unmodified ROM ELF {rom_elf.name}: {exc}")
             return source
 
@@ -1112,9 +1126,11 @@ class Espressif32Platform(PlatformBase):
         Raises:
             ValueError: if `data` is not an ELF file.
         """
-        if data[:4] != b"\x7fELF":
+        if len(data) < 0x34 or data[:4] != b"\x7fELF":
             raise ValueError("not an ELF file")
         is64 = data[4] == 2
+        if is64 and len(data) < 0x40:
+            raise ValueError("truncated ELF header")
         order = "<" if data[5] == 1 else ">"
         word = "Q" if is64 else "I"
         shoff = struct.unpack_from(order + word, data, 0x28 if is64 else 0x20)[0]
