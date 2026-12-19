@@ -18,7 +18,7 @@
     "type": "git",
     "url": "https://github.com/tasmota/platform-espressif32.git"
   },
-  "version": "2026.11.62",
+  "version": "2026.12.62",
   "frameworks": {
     "arduino": {
       "script": "builder/frameworks/arduino.py"
@@ -33,7 +33,7 @@
       "type": "framework",
       "optional": true,
       "owner": "tasmota",
-      "version": "https://github.com/Jason2866/esp32-arduino-lib-builder/releases/download/1612-1145-6.2/framework-arduinoespressif32-release_v6.2-62d2b893.tar.xz"
+      "version": "https://github.com/Jason2866/esp32-arduino-lib-builder/releases/download/1912-1459-6.2/framework-arduinoespressif32-release_v6.2-62d2b893.tar.xz"
     },
     "framework-espidf": {
       "type": "framework",
