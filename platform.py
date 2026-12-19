@@ -1091,8 +1091,10 @@ class Espressif32Platform(PlatformBase):
         Returns:
             str: unix-style path of the file to load.
         """
-        source = to_unix_path(str(rom_elf.resolve()))
+        # Fallback if anything below fails; resolving can fail too (symlink loop)
+        source = to_unix_path(os.path.abspath(str(rom_elf)))
         try:
+            source = to_unix_path(str(rom_elf.resolve()))
             data = bytearray(rom_elf.read_bytes())
             if not cls._clear_alloc_flags(data, cls._ROM_ELF_NOLOAD_SECTIONS):
                 return source
@@ -1113,7 +1115,7 @@ class Espressif32Platform(PlatformBase):
                         pass
                     raise
             return to_unix_path(str(target.resolve()))
-        except (OSError, ValueError, IndexError, struct.error) as exc:
+        except (OSError, ValueError, IndexError, OverflowError, RuntimeError, struct.error) as exc:
             logger.debug(f"Using unmodified ROM ELF {rom_elf.name}: {exc}")
             return source
 
