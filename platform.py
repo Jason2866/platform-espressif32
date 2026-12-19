@@ -38,6 +38,7 @@ else:
     del _lzma
 
 import fnmatch
+import hashlib
 import importlib.util
 import json
 import logging
@@ -1071,31 +1072,36 @@ class Espressif32Platform(PlatformBase):
         Some ROM ELFs (for example esp32c6, esp32h2 and esp32p4) place `.eh_frame` and
         `.eh_frame_hdr` as loaded sections at the start of the application's flash code
         addresses. GDB then treats application code there as data of the ROM ELF, and its
-        disassembler prints `.word` instead of instructions. This writes a copy to `work_dir`
-        in which those two sections are not loaded (SHF_ALLOC cleared) and returns its path.
-        Symbols and code sections are unchanged. The copy is rebuilt from the installed file
-        on every call and rewritten only when its contents differ, through a temporary file
-        that replaces it in one step, so a package update is always picked up and a failed
-        write never leaves a partial copy behind. On any problem, or when no section needs a
-        change, the source path is returned.
+        disassembler prints `.word` instead of instructions. This writes a copy in which those
+        two sections are not loaded (SHF_ALLOC cleared) and returns its path. Symbols and code
+        sections are unchanged.
+
+        The copy goes to `work_dir/<hash of its contents>/`, so a different installed ROM ELF
+        gets a different path and two projects never overwrite each other's copy. The patched
+        bytes are rebuilt from the installed file on every call; an existing copy with the
+        same bytes is reused, otherwise it is written through a temporary file that replaces
+        it in one step, so a failed write never leaves a partial copy behind. `work_dir` must
+        not be inside the build folder, which PlatformIO may delete after this runs. On any
+        problem, or when no section needs a change, the source path is returned.
         
         Parameters:
             rom_elf (Path): installed ROM ELF file.
-            work_dir (Path): writable directory for the copy.
+            work_dir (Path): writable directory for copies, outside the build folder.
         
         Returns:
             str: unix-style path of the file to load.
         """
         source = to_unix_path(str(rom_elf.resolve()))
-        target = work_dir / rom_elf.name
         try:
             data = bytearray(rom_elf.read_bytes())
             if not cls._clear_alloc_flags(data, cls._ROM_ELF_NOLOAD_SECTIONS):
                 return source
             data = bytes(data)
+            target_dir = work_dir / hashlib.sha256(data).hexdigest()[:16]
+            target = target_dir / rom_elf.name
             if not (target.is_file() and target.read_bytes() == data):
-                work_dir.mkdir(parents=True, exist_ok=True)
-                fd, tmp_name = tempfile.mkstemp(dir=str(work_dir), prefix=f".{rom_elf.name}.", suffix=".tmp")
+                target_dir.mkdir(parents=True, exist_ok=True)
+                fd, tmp_name = tempfile.mkstemp(dir=str(target_dir), prefix=f".{rom_elf.name}.", suffix=".tmp")
                 try:
                     with os.fdopen(fd, "wb") as tmp:
                         tmp.write(data)
@@ -1352,8 +1358,13 @@ class Espressif32Platform(PlatformBase):
         extra_cmds = []
         if self._gdb_has_python(mcu):
             extra_cmds.extend(self._get_freertos_gdb_cmds())
-        prog_path = (getattr(debug_config, "build_data", None) or {}).get("prog_path")
-        rom_work_dir = Path(prog_path).parent / "rom_elfs" if prog_path else None
+        # Not the build folder: PlatformIO runs this before its pre-debug build, which deletes
+        # the build folder when the project checksum changed.
+        try:
+            rom_work_dir = Path(debug_config.project_config.get("platformio", "cache_dir")) / "esp-rom-elfs"
+        except Exception as exc:  # pylint: disable=broad-except
+            logger.debug(f"No cache folder for ROM ELF copies: {exc}")
+            rom_work_dir = None
         extra_cmds.extend(self._get_rom_elf_gdb_cmds(mcu, rom_work_dir))
         for i, cmd in enumerate(extra_cmds):
             tool_init_cmds.insert(insert_idx + i, cmd)
