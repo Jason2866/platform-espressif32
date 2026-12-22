@@ -2056,7 +2056,7 @@ def prepare_build_envs(config, default_env, debug_allowed=True):
 
 
 def _ensure_generated_sources(config, project_src_dir, build_dir):
-    """Run ninja to build any generated source files that don't exist yet."""
+    """Generate missing or outdated generated source files (CMake custom commands)."""
     generated_sources = [
         s for s in config.get("sources", [])
         if s.get("isGenerated") and not s["path"].endswith(".rule")
@@ -2107,21 +2107,105 @@ def _ensure_generated_sources(config, project_src_dir, build_dir):
     if not generated_targets:
         return
 
-    idf_env = os.environ.copy()
-    populate_idf_env_vars(idf_env)
     NINJA_DIR = platform.get_package_dir("tool-ninja")
     ninja_exe = os.path.join(NINJA_DIR, "ninja")
-    all_targets = [t for t, _ in generated_targets]
-    result = exec_command(
-        [ninja_exe, "-C", build_dir, "-k", "0", *all_targets],
-        env=idf_env,
-    )
-    if result["returncode"] != 0:
-        # Non-fatal: some targets (ULP, cert bundles) are built by other
-        # mechanisms later. SCons will error if a source is truly missing.
-        # print("Warning: ninja could not generate some sources")
-        if result.get("err"):
-            print(result["err"])
+
+    # Do not run "ninja <target>": CMake gives every custom command in a
+    # component order-only dependencies on all libraries the component links,
+    # so generating one source (e.g. esp_err_codes/esp_wifi_esp_err_codes.c)
+    # would compile most of ESP-IDF in the CMake tree. Instead, walk only the
+    # custom-command edges like make and run their own commands directly.
+    def _query_inputs(targets):
+        """Explicit inputs of each target, from 'ninja -t query'."""
+        result = exec_command(
+            [ninja_exe, "-C", build_dir, "-t", "query", *targets]
+        )
+        inputs = {}
+        current = None
+        section = None
+        for line in result.get("out", "").splitlines():
+            if not line.startswith(" ") and line.endswith(":"):
+                current = fs.to_unix_path(line[:-1]).lstrip("./")
+                inputs[current] = []
+                section = None
+            elif line.strip().startswith("input:"):
+                section = "input"
+            elif line.strip() == "outputs:":
+                section = "outputs"
+            elif current and section == "input":
+                item = line.strip()
+                if item.startswith("|"):
+                    continue  # implicit or order-only
+                inputs[current].append(fs.to_unix_path(item).lstrip("./"))
+        return inputs
+
+    deps = {}
+    pending = [t for t, _ in generated_targets]
+    while pending:
+        found = _query_inputs(pending)
+        pending = []
+        for target, ins in found.items():
+            deps[target] = ins
+            for inp in ins:
+                if inp in ninja_custom_targets and inp not in deps and inp not in pending:
+                    pending.append(inp)
+
+    def _abs(p):
+        return p if os.path.isabs(p) else os.path.join(build_dir, p)
+
+    def _mtime(p):
+        try:
+            return os.path.getmtime(_abs(p))
+        except OSError:
+            return None
+
+    order = []
+    state = {}
+
+    def _visit(target):
+        """Post-order walk; returns True if target must be (re)generated."""
+        if target in state:
+            return state[target]
+        stale = False
+        for inp in deps.get(target, []):
+            if inp in ninja_custom_targets and _visit(inp):
+                stale = True
+        out_mtime = _mtime(target)
+        if out_mtime is None:
+            stale = True
+        elif not stale:
+            for inp in deps.get(target, []):
+                in_mtime = _mtime(inp)
+                if in_mtime is not None and in_mtime > out_mtime:
+                    stale = True
+                    break
+        state[target] = stale
+        if stale:
+            order.append(target)
+        return stale
+
+    for target, _ in generated_targets:
+        _visit(target)
+
+    if not order:
+        return
+
+    idf_env = os.environ.copy()
+    populate_idf_env_vars(idf_env)
+    for target in order:
+        result = exec_command(
+            [ninja_exe, "-C", build_dir, "-t", "commands", "-s", target]
+        )
+        commands = [c for c in result.get("out", "").splitlines() if c.strip()]
+        for command in commands[-1:]:
+            result = exec_command(command, shell=True, cwd=build_dir, env=idf_env)
+            if result["returncode"] != 0:
+                # Non-fatal: some targets (ULP, cert bundles) are built by
+                # other mechanisms later. SCons will error if a source is
+                # truly missing.
+                if result.get("err"):
+                    print(result["err"])
+                break
 
 
 def compile_source_files(
